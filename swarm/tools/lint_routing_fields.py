@@ -53,297 +53,71 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-# =============================================================================
-# LEGACY PATTERNS - These indicate deprecated routing vocabulary (violations)
-# =============================================================================
-LEGACY_VIOLATION_PATTERNS = [
-    # Enum-style route_to_flow with numbers
-    (
-        r"route_to_flow:\s*[1-7]",
-        "route_to_flow with numeric value (use routing: INJECT_FLOW + target instead)",
-    ),
-    (
-        r"route_to_flow:\s*\d+",
-        "route_to_flow with numeric value (use routing: INJECT_FLOW + target instead)",
-    ),
-    # Pattern in schema definitions
-    (
-        r"route_to_flow:\s*1\|2\|3\|4\|5\|6\|7",
-        "route_to_flow enum schema (deprecated; use V3 routing decisions)",
-    ),
-    # route_to_agent with specific agent name (not null)
-    (
-        r"route_to_agent:\s*[a-z]+-[a-z]+",
-        "route_to_agent with specific agent (use routing: DETOUR + target instead)",
-    ),
-    # Backtick-quoted versions (in docs)
-    (r"`route_to_flow:\s*\d+`", "route_to_flow example with number (update docs to V3 routing)"),
-    (
-        r"`route_to_agent:\s*[a-z]+-",
-        "route_to_agent example with agent (update docs to V3 routing)",
-    ),
+# Direct invocation from outside the checkout has only swarm/tools on sys.path.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from swarm.tools.routing_lint.discovery import (
+    SKIP_PATTERNS,
+    discover_files,
+    should_skip_file,
+)
+from swarm.tools.routing_lint.patterns import (
+    LEGACY_VIOLATION_PATTERNS,
+    LEGACY_WARNING_PATTERNS,
+    NEW_ROUTING_VALID_PATTERNS,
+    NEW_ROUTING_VALIDATION_PATTERNS,
+    VALID_RECOMMENDED_ACTIONS,
+    VALID_ROUTING_DECISIONS,
+    VIOLATION_PATTERNS,
+    WARNING_PATTERNS,
+)
+from swarm.tools.routing_lint.scan import RoutingUsage, Violation, scan_file
+
+__all__ = [
+    "CHECK_EXTENSIONS",
+    "SKIP_PATTERNS",
+    "LEGACY_VIOLATION_PATTERNS",
+    "LEGACY_WARNING_PATTERNS",
+    "NEW_ROUTING_VALIDATION_PATTERNS",
+    "NEW_ROUTING_VALID_PATTERNS",
+    "VALID_RECOMMENDED_ACTIONS",
+    "VALID_ROUTING_DECISIONS",
+    "VIOLATION_PATTERNS",
+    "WARNING_PATTERNS",
+    "RoutingUsage",
+    "Violation",
+    "check_file",
+    "find_files",
+    "should_skip_file",
+    "main",
 ]
 
-# Legacy patterns that are warnings (acceptable in transition docs but should be removed)
-LEGACY_WARNING_PATTERNS = [
-    # Generic mentions that might be documentation of deprecation
-    (r'"route_to_flow":\s*null', "route_to_flow null in JSON (remove field entirely)"),
-    (r'"route_to_agent":\s*null', "route_to_agent null in JSON (remove field entirely)"),
-    # Bare mentions of the old field names (might be intentional deprecation docs)
-    (
-        r"route_to_flow",
-        "mention of deprecated route_to_flow (verify this is deprecation documentation)",
-    ),
-    (
-        r"route_to_agent",
-        "mention of deprecated route_to_agent (verify this is deprecation documentation)",
-    ),
-]
 
-# =============================================================================
-# V3 ROUTING PATTERNS - Valid vocabulary for graph-native routing
-# =============================================================================
-
-# Valid routing decision values
-VALID_ROUTING_DECISIONS = {"CONTINUE", "DETOUR", "INJECT_FLOW", "INJECT_NODES", "EXTEND_GRAPH"}
-
-# Valid recommended_action values
-# NOTE: recommended_action can use either:
-#   - Action vocabulary: PROCEED, RERUN, BOUNCE, FIX_ENV
-#   - Routing vocabulary: CONTINUE, DETOUR, INJECT_FLOW, INJECT_NODES, EXTEND_GRAPH
-# This flexibility allows agents to recommend routing decisions directly
-VALID_RECOMMENDED_ACTIONS = {
-    # Action vocabulary
-    "PROCEED",
-    "RERUN",
-    "BOUNCE",
-    "FIX_ENV",
-    # Routing vocabulary (agents can recommend routing decisions)
-    "CONTINUE",
-    "DETOUR",
-    "INJECT_FLOW",
-    "INJECT_NODES",
-    "EXTEND_GRAPH",
-}
-
-# Patterns to validate new routing vocabulary is well-formed
-# These patterns are intentionally specific to avoid false positives
-NEW_ROUTING_VALIDATION_PATTERNS = [
-    # decision field with invalid value (JSON format, typically in routing decision logs)
-    # Only matches when decision appears to be a routing decision (has routing-like context)
-    (
-        r'"decision":\s*"([^"]+)"(?=.*"(target|justification|offroad|source_node)")',
-        "decision_field",
-        lambda m: m.group(1) not in VALID_ROUTING_DECISIONS,
-        "invalid decision value (must be CONTINUE|DETOUR|INJECT_FLOW|INJECT_NODES|EXTEND_GRAPH)",
-    ),
-    # routing field with explicit routing decision value (YAML style in prompts/specs)
-    # Must be followed by a recognized routing decision value, not just any word
-    # Pattern: `routing: VALUE` where VALUE is ALL_CAPS
-    (
-        r"^\s*[-*]?\s*routing:\s*([A-Z][A-Z_]+)\s*(?:,|$|\()",
-        "routing_field_yaml",
-        lambda m: m.group(1) not in VALID_ROUTING_DECISIONS
-        and m.group(1) not in {"MERGE", "SKIP", "NULL"},
-        "invalid routing value (must be CONTINUE|DETOUR|INJECT_FLOW|INJECT_NODES|EXTEND_GRAPH)",
-    ),
-    # routing field in JSON format
-    (
-        r'"routing":\s*"([A-Z][A-Z_]+)"',
-        "routing_field_json",
-        lambda m: m.group(1) not in VALID_ROUTING_DECISIONS,
-        "invalid routing value (must be CONTINUE|DETOUR|INJECT_FLOW|INJECT_NODES|EXTEND_GRAPH)",
-    ),
-    # recommended_action with invalid value (both YAML and JSON contexts)
-    (
-        r"recommended_action:\s*(PROCEED|RERUN|BOUNCE|FIX_ENV|[A-Z][A-Z_]+)",
-        "recommended_action_field",
-        lambda m: m.group(1) not in VALID_RECOMMENDED_ACTIONS,
-        "invalid recommended_action value (must be PROCEED|RERUN|BOUNCE|FIX_ENV)",
-    ),
-    # recommended_action in JSON format
-    (
-        r'"recommended_action":\s*"([A-Z][A-Z_]+)"',
-        "recommended_action_json",
-        lambda m: m.group(1) not in VALID_RECOMMENDED_ACTIONS,
-        "invalid recommended_action value (must be PROCEED|RERUN|BOUNCE|FIX_ENV)",
-    ),
-]
-
-# Patterns that indicate correct NEW routing usage (for info/stats)
-NEW_ROUTING_VALID_PATTERNS = [
-    (
-        r'"decision":\s*"(CONTINUE|DETOUR|INJECT_FLOW|INJECT_NODES|EXTEND_GRAPH)"',
-        "valid decision field",
-    ),
-    (
-        r"routing:\s*(CONTINUE|DETOUR|INJECT_FLOW|INJECT_NODES|EXTEND_GRAPH)\b",
-        "valid routing field",
-    ),
-    (r"recommended_action:\s*(PROCEED|RERUN|BOUNCE|FIX_ENV)\b", "valid recommended_action field"),
-    (r'"target":\s*"[a-z]+-?[a-z]*"', "target field for routing"),
-    (r"inject_flow:\s*[a-z]+", "inject_flow target"),
-]
-
-# Combine legacy patterns for backward compatibility with existing code
-VIOLATION_PATTERNS = LEGACY_VIOLATION_PATTERNS
-WARNING_PATTERNS = LEGACY_WARNING_PATTERNS
-
-# Files/directories to skip
-SKIP_PATTERNS = [
-    "**/node_modules/**",
-    "**/.git/**",
-    "**/dist/**",
-    "**/__pycache__/**",
-    "**/lint_routing_fields.py",  # Don't lint ourselves
-    "**/swarm/runs/**",  # Run artifacts use different state machine vocabulary
-    "**/run_state.json",  # Stepwise state machine uses advance/terminate/error/loop
-]
-
-# File extensions to check
+# Keep this literal in the entry point. Python can iterate a set loaded from
+# cached bytecode in a different order than the same set compiled from source.
 CHECK_EXTENSIONS = {".md", ".yaml", ".yml", ".json", ".py", ".ts", ".tsx"}
 
 
-@dataclass
-class Violation:
-    file: Path
-    line_num: int
-    line: str
-    pattern_desc: str
-    is_warning: bool = False
-    is_new_pattern_issue: bool = False  # True if this is a malformed V3 pattern
-
-    def safe_line(self) -> str:
-        """Return line with non-ASCII chars replaced for console output."""
-        return self.line.encode("ascii", "replace").decode("ascii")
-
-
-@dataclass
-class RoutingUsage:
-    """Track usage of new routing patterns for statistics."""
-
-    file: Path
-    line_num: int
-    pattern_type: str
-    value: str
-
-
-def should_skip_file(file_path: Path) -> bool:
-    """Check if file should be skipped based on skip patterns."""
-    path_str = str(file_path)
-    for pattern in SKIP_PATTERNS:
-        if pattern.replace("**/", "").replace("/**", "") in path_str:
-            return True
-    return False
+def find_files(root: Path) -> List[Path]:
+    """Find all files to check."""
+    return discover_files(root, CHECK_EXTENSIONS)
 
 
 def check_file(
     file_path: Path, check_new: bool = False
 ) -> Tuple[List[Violation], List[RoutingUsage]]:
-    """Check a single file for routing field violations and new pattern usage.
-
-    Args:
-        file_path: Path to the file to check
-        check_new: If True, also validate V3 routing patterns are well-formed
-
-    Returns:
-        Tuple of (violations, routing_usages)
-    """
-    if file_path.suffix not in CHECK_EXTENSIONS:
+    """Check an eligible file for legacy fields, optional V3 issues and routing usage."""
+    if file_path.suffix not in CHECK_EXTENSIONS or should_skip_file(file_path):
         return [], []
-
-    if should_skip_file(file_path):
-        return [], []
-
-    violations = []
-    usages = []
-
-    try:
-        content = file_path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, PermissionError):
-        return [], []
-
-    lines = content.split("\n")
-
-    for line_num, line in enumerate(lines, start=1):
-        # Check legacy violation patterns
-        for pattern, desc in LEGACY_VIOLATION_PATTERNS:
-            if re.search(pattern, line, re.IGNORECASE):
-                violations.append(
-                    Violation(
-                        file=file_path,
-                        line_num=line_num,
-                        line=line.strip()[:100],  # Truncate long lines
-                        pattern_desc=desc,
-                        is_warning=False,
-                        is_new_pattern_issue=False,
-                    )
-                )
-
-        # Check legacy warning patterns (only if not already matched as violation)
-        # Skip warnings if the line already has a violation to avoid duplicates
-        line_has_violation = any(v.line_num == line_num for v in violations)
-        if not line_has_violation:
-            for pattern, desc in LEGACY_WARNING_PATTERNS:
-                if re.search(pattern, line, re.IGNORECASE):
-                    violations.append(
-                        Violation(
-                            file=file_path,
-                            line_num=line_num,
-                            line=line.strip()[:100],
-                            pattern_desc=desc,
-                            is_warning=True,
-                            is_new_pattern_issue=False,
-                        )
-                    )
-
-        # Check new routing patterns for validity (if enabled)
-        if check_new:
-            for pattern, name, is_invalid, desc in NEW_ROUTING_VALIDATION_PATTERNS:
-                match = re.search(pattern, line)
-                if match and is_invalid(match):
-                    violations.append(
-                        Violation(
-                            file=file_path,
-                            line_num=line_num,
-                            line=line.strip()[:100],
-                            pattern_desc=desc,
-                            is_warning=False,
-                            is_new_pattern_issue=True,
-                        )
-                    )
-
-        # Track valid new routing pattern usage (for stats)
-        for pattern, pattern_type in NEW_ROUTING_VALID_PATTERNS:
-            match = re.search(pattern, line)
-            if match:
-                usages.append(
-                    RoutingUsage(
-                        file=file_path,
-                        line_num=line_num,
-                        pattern_type=pattern_type,
-                        value=match.group(1) if match.lastindex else match.group(0),
-                    )
-                )
-
-    return violations, usages
+    return scan_file(file_path, check_new=check_new)
 
 
-def find_files(root: Path) -> List[Path]:
-    """Find all files to check."""
-    files = []
-    for ext in CHECK_EXTENSIONS:
-        files.extend(root.rglob(f"*{ext}"))
-    return files
-
-
-def main():
+def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Lint for deprecated routing patterns and validate V3 routing vocabulary",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -381,27 +155,40 @@ See docs/ROUTING_PROTOCOL.md for the full routing contract.
         default=Path.cwd(),
         help="Root directory to scan",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    # Find repo root (look for CLAUDE.md or .git)
-    root = args.root
-    if not (root / "CLAUDE.md").exists() and not (root / ".git").exists():
-        print(f"Warning: {root} doesn't look like repo root", file=sys.stderr)
 
-    # Scan specific directories
-    scan_dirs = ["swarm", "docs", ".claude"]
-    all_violations = []
-    all_usages = []
+def _print_usage(all_usages: list[RoutingUsage]) -> None:
+    print(f"\n{'=' * 60}")
+    print("V3 ROUTING PATTERN USAGE")
+    print(f"{'=' * 60}\n")
 
-    for scan_dir in scan_dirs:
-        dir_path = root / scan_dir
-        if dir_path.exists():
-            files = find_files(dir_path)
-            for file in files:
-                violations, usages = check_file(file, check_new=args.check_new)
-                all_violations.extend(violations)
-                all_usages.extend(usages)
+    # Group by pattern type
+    usage_by_type: dict = {}
+    for usage in all_usages:
+        if usage.pattern_type not in usage_by_type:
+            usage_by_type[usage.pattern_type] = []
+        usage_by_type[usage.pattern_type].append(usage)
 
+    for pattern_type, usages in sorted(usage_by_type.items()):
+        print(f"  {pattern_type}: {len(usages)} occurrences")
+        # Count values
+        value_counts: dict = {}
+        for u in usages:
+            value_counts[u.value] = value_counts.get(u.value, 0) + 1
+        for value, count in sorted(value_counts.items(), key=lambda x: -x[1]):
+            print(f"    - {value}: {count}")
+    print()
+
+
+def _report(
+    root: Path,
+    all_violations: list[Violation],
+    all_usages: list[RoutingUsage],
+    *,
+    strict: bool,
+    show_usage: bool,
+) -> int:
     # Categorize violations
     legacy_errors = [v for v in all_violations if not v.is_warning and not v.is_new_pattern_issue]
     new_pattern_errors = [v for v in all_violations if v.is_new_pattern_issue]
@@ -449,28 +236,8 @@ See docs/ROUTING_PROTOCOL.md for the full routing contract.
             print(f"    Pattern: {v.pattern_desc}")
             print()
 
-    # Print usage statistics if requested
-    if args.show_usage and all_usages:
-        print(f"\n{'=' * 60}")
-        print("V3 ROUTING PATTERN USAGE")
-        print(f"{'=' * 60}\n")
-
-        # Group by pattern type
-        usage_by_type: dict = {}
-        for usage in all_usages:
-            if usage.pattern_type not in usage_by_type:
-                usage_by_type[usage.pattern_type] = []
-            usage_by_type[usage.pattern_type].append(usage)
-
-        for pattern_type, usages in sorted(usage_by_type.items()):
-            print(f"  {pattern_type}: {len(usages)} occurrences")
-            # Count values
-            value_counts: dict = {}
-            for u in usages:
-                value_counts[u.value] = value_counts.get(u.value, 0) + 1
-            for value, count in sorted(value_counts.items(), key=lambda x: -x[1]):
-                print(f"    - {value}: {count}")
-        print()
+    if show_usage and all_usages:
+        _print_usage(all_usages)
 
     # Summary
     total_errors = len(legacy_errors) + len(new_pattern_errors)
@@ -490,12 +257,37 @@ See docs/ROUTING_PROTOCOL.md for the full routing contract.
         else:
             print("\nFAILED: Fix malformed V3 routing patterns")
         return 1
-    elif args.strict and warnings:
+    elif strict and warnings:
         print("\nFAILED (strict mode): Remove transitional patterns")
         return 1
     else:
         print("\nPASSED")
         return 0
+
+
+def main():
+    args = _parse_args()
+
+    # Find repo root (look for CLAUDE.md or .git)
+    root = args.root
+    if not (root / "CLAUDE.md").exists() and not (root / ".git").exists():
+        print(f"Warning: {root} doesn't look like repo root", file=sys.stderr)
+
+    # Scan specific directories
+    scan_dirs = ["swarm", "docs", ".claude"]
+    all_violations = []
+    all_usages = []
+
+    for scan_dir in scan_dirs:
+        dir_path = root / scan_dir
+        if dir_path.exists():
+            files = find_files(dir_path)
+            for file in files:
+                violations, usages = check_file(file, check_new=args.check_new)
+                all_violations.extend(violations)
+                all_usages.extend(usages)
+
+    return _report(root, all_violations, all_usages, strict=args.strict, show_usage=args.show_usage)
 
 
 if __name__ == "__main__":
