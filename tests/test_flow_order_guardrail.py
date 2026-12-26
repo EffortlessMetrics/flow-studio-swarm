@@ -277,9 +277,12 @@ class TestFlowOrderGuardrail:
         assert indices == expected, f"Flow indices should be sequential {expected}, got {indices}"
 
 
-# Keep the original pytest selectors and collect each class exactly once.
-TestFlowOrderGuardrailPatterns = examples.TestFlowOrderGuardrailPatterns
-TestFlowOrderGuardrailExclusions = examples.TestFlowOrderGuardrailExclusions
+class TestFlowOrderGuardrailPatterns(examples.TestFlowOrderGuardrailPatterns):
+    __doc__ = examples.TestFlowOrderGuardrailPatterns.__doc__
+
+
+class TestFlowOrderGuardrailExclusions(examples.TestFlowOrderGuardrailExclusions):
+    __doc__ = examples.TestFlowOrderGuardrailExclusions.__doc__
 
 
 class TestFlowOrderGuardrailAllowlist:

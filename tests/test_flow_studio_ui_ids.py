@@ -54,16 +54,30 @@ get_flow_studio_html = helpers.get_flow_studio_html
 repo_root = helpers.repo_root
 validate_uiid = helpers.validate_uiid
 
-# Keep the documented pytest path, class selectors and collection order.
-# The supporting modules have no test_ prefix so pytest collects these once.
-TestUIIDPattern = static.TestUIIDPattern
-TestFlowStudioUIIDs = static.TestFlowStudioUIIDs
-TestUIIDConsistency = static.TestUIIDConsistency
-TestUIIDSelectorUsage = automation.TestUIIDSelectorUsage
-TestAccessibilityIDs = automation.TestAccessibilityIDs
-TestUIReadyHandshake = declarations.TestUIReadyHandshake
-TestUIIDIntegrationExample = automation.TestUIIDIntegrationExample
-TestRunHistoryUIIDs = static.TestRunHistoryUIIDs
+
+def _local_suite(cases: type) -> type:
+    """Collect a suite here even when pytest ignores imported test classes.
+
+    Inherit the original methods so fixtures, marks and assertion locations
+    still come from the module that defines each test.
+    """
+
+    class LocalSuite(cases):
+        __doc__ = cases.__doc__
+
+    LocalSuite.__name__ = LocalSuite.__qualname__ = cases.__name__
+    return LocalSuite
+
+
+# Keep the documented selectors and collection order explicit.
+TestUIIDPattern = _local_suite(static.TestUIIDPattern)
+TestFlowStudioUIIDs = _local_suite(static.TestFlowStudioUIIDs)
+TestUIIDConsistency = _local_suite(static.TestUIIDConsistency)
+TestUIIDSelectorUsage = _local_suite(automation.TestUIIDSelectorUsage)
+TestAccessibilityIDs = _local_suite(automation.TestAccessibilityIDs)
+TestUIReadyHandshake = _local_suite(declarations.TestUIReadyHandshake)
+TestUIIDIntegrationExample = _local_suite(automation.TestUIIDIntegrationExample)
+TestRunHistoryUIIDs = _local_suite(static.TestRunHistoryUIIDs)
 
 
 class TestRunDetailModalUIIDs:
@@ -217,7 +231,7 @@ class TestRunDetailModalIntegration:
         assert match, "Run detail rerun button should exist"
 
 
-TestRunHistoryIntegration = automation.TestRunHistoryIntegration
+TestRunHistoryIntegration = _local_suite(automation.TestRunHistoryIntegration)
 
 
 class TestDynamicUIIDs:
@@ -305,5 +319,5 @@ class TestDynamicUIIDs:
         )
 
 
-TestBackendBadgeUIIDs = declarations.TestBackendBadgeUIIDs
-TestEventsTimelineUIIDs = declarations.TestEventsTimelineUIIDs
+TestBackendBadgeUIIDs = _local_suite(declarations.TestBackendBadgeUIIDs)
+TestEventsTimelineUIIDs = _local_suite(declarations.TestEventsTimelineUIIDs)
