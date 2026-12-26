@@ -226,6 +226,25 @@ def test_non_repo_warning_is_on_stderr_even_in_strict_mode(tmp_path):
     )
 
 
+def test_scanning_another_checkout_ignores_only_the_matching_table(tmp_path):
+    (tmp_path / "CLAUDE.md").touch()
+    table = Path("swarm/tools/routing_lint/patterns.py")
+    (tmp_path / table).parent.mkdir(parents=True)
+    (tmp_path / table).write_bytes((ROOT / table).read_bytes())
+    (tmp_path / "swarm/tools/lint_routing_fields.py").write_bytes(SCRIPT.read_bytes())
+    result = run_cli(tmp_path, "--strict", "--check-new", "--show-usage")
+    assert result.returncode == 0
+    assert result.stderr == b""
+    assert b"0 warnings" in result.stdout
+    assert b"valid usages" not in result.stdout
+
+    # An identical file at a different path is still a lint input.
+    (tmp_path / "swarm/patterns.py").write_bytes((ROOT / table).read_bytes())
+    result = run_cli(tmp_path, "--strict")
+    assert result.returncode == 1
+    assert str(Path("swarm/patterns.py")).encode() in result.stdout
+
+
 def test_cli_exact_report_and_entry_points(tmp_path):
     (tmp_path / "CLAUDE.md").touch()
     for name, content in {
