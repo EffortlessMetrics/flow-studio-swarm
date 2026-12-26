@@ -29,17 +29,22 @@ from typing import Dict, List, Tuple
 import pytest
 
 # The examples are collected here, so keep their assertion diagnostics too.
-pytest.register_assert_rewrite("flow_order_examples")
+pytest.register_assert_rewrite("flow_order_examples", "tests.flow_order_examples")
 
-import flow_order_examples as examples
-from flow_order_patterns import EXCLUDE_PATTERNS as EXCLUDE_PATTERNS
-from flow_order_patterns import (
-    FLOW_LIST_6_PATTERN,
-    FLOW_LIST_7_PATTERN,
-    FLOW_LIST_START_PATTERN,
-    FLOW_TUPLE_START_PATTERN,
-    _should_exclude,
-)
+# Support both pytest's standalone modules and imports through tests.*.
+if __package__:
+    from . import flow_order_examples as examples
+    from . import flow_order_patterns as rules
+else:
+    import flow_order_examples as examples
+    import flow_order_patterns as rules
+
+EXCLUDE_PATTERNS = rules.EXCLUDE_PATTERNS
+FLOW_LIST_6_PATTERN = rules.FLOW_LIST_6_PATTERN
+FLOW_LIST_7_PATTERN = rules.FLOW_LIST_7_PATTERN
+FLOW_LIST_START_PATTERN = rules.FLOW_LIST_START_PATTERN
+FLOW_TUPLE_START_PATTERN = rules.FLOW_TUPLE_START_PATTERN
+_should_exclude = rules._should_exclude
 
 # Directories to scan (production code only)
 SCAN_DIRS = [

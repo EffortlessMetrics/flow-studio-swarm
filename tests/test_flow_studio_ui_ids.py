@@ -25,16 +25,34 @@ import re
 import pytest
 
 # The moved tests still need pytest's detailed assertion diagnostics.
-pytest.register_assert_rewrite("uiid_automation", "uiid_declarations", "uiid_static")
+pytest.register_assert_rewrite(
+    "uiid_automation",
+    "uiid_declarations",
+    "uiid_static",
+    "tests.uiid_automation",
+    "tests.uiid_declarations",
+    "tests.uiid_static",
+)
 
-import uiid_automation as automation
-import uiid_declarations as declarations
-import uiid_static as static
-from uiid_helpers import BANNED_PATTERNS as BANNED_PATTERNS
-from uiid_helpers import UIID_PATTERN as UIID_PATTERN
-from uiid_helpers import VALID_REGIONS as VALID_REGIONS
-from uiid_helpers import extract_uiids_from_html, get_flow_studio_html, repo_root
-from uiid_helpers import validate_uiid as validate_uiid
+# Support both pytest's standalone modules and imports through tests.*.
+if __package__:
+    from . import uiid_automation as automation
+    from . import uiid_declarations as declarations
+    from . import uiid_helpers as helpers
+    from . import uiid_static as static
+else:
+    import uiid_automation as automation
+    import uiid_declarations as declarations
+    import uiid_helpers as helpers
+    import uiid_static as static
+
+BANNED_PATTERNS = helpers.BANNED_PATTERNS
+UIID_PATTERN = helpers.UIID_PATTERN
+VALID_REGIONS = helpers.VALID_REGIONS
+extract_uiids_from_html = helpers.extract_uiids_from_html
+get_flow_studio_html = helpers.get_flow_studio_html
+repo_root = helpers.repo_root
+validate_uiid = helpers.validate_uiid
 
 # Keep the documented pytest path, class selectors and collection order.
 # The supporting modules have no test_ prefix so pytest collects these once.

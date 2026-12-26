@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
-from flow_order_patterns import _should_exclude
+if __package__:
+    from .flow_order_patterns import _should_exclude
+else:
+    from flow_order_patterns import _should_exclude
 
 
 class TestFlowOrderGuardrailPatterns:

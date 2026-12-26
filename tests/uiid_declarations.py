@@ -1,6 +1,9 @@
 """Check readiness states and typed selectors used by dynamic components."""
 
-from uiid_helpers import repo_root
+if __package__:
+    from .uiid_helpers import repo_root
+else:
+    from uiid_helpers import repo_root
 
 
 class TestUIReadyHandshake:

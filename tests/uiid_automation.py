@@ -3,7 +3,11 @@
 import re
 
 import pytest
-from uiid_helpers import extract_uiids_from_html, get_flow_studio_html
+
+if __package__:
+    from .uiid_helpers import extract_uiids_from_html, get_flow_studio_html
+else:
+    from uiid_helpers import extract_uiids_from_html, get_flow_studio_html
 
 
 class TestUIIDSelectorUsage:
