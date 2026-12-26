@@ -23,11 +23,28 @@ To add a new exception, add an entry to ALLOWED_VIOLATIONS with:
   - justification comment
 """
 
-import re
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import pytest
+
+# The examples are collected here, so keep their assertion diagnostics too.
+pytest.register_assert_rewrite("flow_order_examples", "tests.flow_order_examples")
+
+# Support both pytest's standalone modules and imports through tests.*.
+if __package__:
+    from . import flow_order_examples as examples
+    from . import flow_order_patterns as rules
+else:
+    import flow_order_examples as examples
+    import flow_order_patterns as rules
+
+EXCLUDE_PATTERNS = rules.EXCLUDE_PATTERNS
+FLOW_LIST_6_PATTERN = rules.FLOW_LIST_6_PATTERN
+FLOW_LIST_7_PATTERN = rules.FLOW_LIST_7_PATTERN
+FLOW_LIST_START_PATTERN = rules.FLOW_LIST_START_PATTERN
+FLOW_TUPLE_START_PATTERN = rules.FLOW_TUPLE_START_PATTERN
+_should_exclude = rules._should_exclude
 
 # Directories to scan (production code only)
 SCAN_DIRS = [
@@ -37,14 +54,6 @@ SCAN_DIRS = [
     "swarm/config",
     "swarm/plan",
     "swarm/spec",
-]
-
-# Patterns to exclude from scanning
-EXCLUDE_PATTERNS = [
-    "test_",  # Test files can have hardcoded lists for verification
-    "__pycache__",
-    ".pyc",
-    "_archive",  # Archive directory contains legacy code
 ]
 
 # Allowed violations with justifications
@@ -69,47 +78,10 @@ ALLOWED_VIOLATIONS: Dict[str, Dict[int, str]] = {
     },
 }
 
-# Regex patterns to detect hardcoded flow order lists
-# These patterns look for list literals containing flow names in order
-
-# Pattern 1: Matches lists starting with ["signal", "plan", "build" ...
-# This catches both 6-flow and 7-flow variants
-FLOW_LIST_START_PATTERN = re.compile(
-    r'\[\s*["\']signal["\']\s*,\s*["\']plan["\']\s*,\s*["\']build["\']',
-    re.MULTILINE,
-)
-
-# Pattern 2: Matches inline lists with all 6 SDLC flows (missing review)
-FLOW_LIST_6_PATTERN = re.compile(
-    r'\[\s*["\']signal["\']\s*,\s*["\']plan["\']\s*,\s*["\']build["\']\s*,\s*'
-    r'["\']gate["\']\s*,\s*["\']deploy["\']\s*,\s*["\']wisdom["\']\s*\]',
-    re.MULTILINE,
-)
-
-# Pattern 3: Matches inline lists with all 7 SDLC flows (including review)
-FLOW_LIST_7_PATTERN = re.compile(
-    r'\[\s*["\']signal["\']\s*,\s*["\']plan["\']\s*,\s*["\']build["\']\s*,\s*'
-    r'["\']review["\']\s*,\s*["\']gate["\']\s*,\s*["\']deploy["\']\s*,\s*'
-    r'["\']wisdom["\']\s*\]',
-    re.MULTILINE,
-)
-
-# Pattern 4: Tuple variants of the above
-FLOW_TUPLE_START_PATTERN = re.compile(
-    r'\(\s*["\']signal["\']\s*,\s*["\']plan["\']\s*,\s*["\']build["\']',
-    re.MULTILINE,
-)
-
 
 def _get_project_root() -> Path:
     """Get the project root directory."""
     return Path(__file__).resolve().parent.parent
-
-
-def _should_exclude(filepath: Path) -> bool:
-    """Check if a file should be excluded from scanning."""
-    path_str = str(filepath)
-    return any(pattern in path_str for pattern in EXCLUDE_PATTERNS)
 
 
 def _normalize_path(path: Path) -> str:
@@ -182,6 +154,12 @@ def _find_violations(
                 violations.append((line_num, pattern_name, match.group(0)))
 
     return violations
+
+
+@pytest.fixture
+def scan_flow_order():
+    """Let the examples exercise this scanner without importing the test module."""
+    return _find_violations
 
 
 class TestFlowOrderGuardrail:
@@ -299,108 +277,12 @@ class TestFlowOrderGuardrail:
         assert indices == expected, f"Flow indices should be sequential {expected}, got {indices}"
 
 
-class TestFlowOrderGuardrailPatterns:
-    """Test that the detection patterns work correctly."""
-
-    def test_pattern_detects_6_flow_list(self):
-        """Pattern should detect 6-flow lists (missing review)."""
-        code = """
-flows = ["signal", "plan", "build", "gate", "deploy", "wisdom"]
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) > 0, "Should detect 6-flow list"
-
-    def test_pattern_detects_7_flow_list(self):
-        """Pattern should detect 7-flow lists."""
-        code = """
-flows = ["signal", "plan", "build", "review", "gate", "deploy", "wisdom"]
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) > 0, "Should detect 7-flow list"
-
-    def test_pattern_detects_partial_list(self):
-        """Pattern should detect lists starting with signal/plan/build."""
-        code = """
-FIRST_FLOWS = ["signal", "plan", "build"]
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) > 0, "Should detect partial flow list"
-
-    def test_pattern_detects_tuple_variant(self):
-        """Pattern should detect tuple variants."""
-        code = """
-FLOWS = ("signal", "plan", "build", "gate", "deploy", "wisdom")
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) > 0, "Should detect flow tuple"
-
-    def test_pattern_ignores_comments(self):
-        """Pattern should ignore commented lines."""
-        code = """
-# flows = ["signal", "plan", "build", "gate", "deploy", "wisdom"]
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) == 0, "Should ignore commented lines"
-
-    def test_pattern_allows_single_flow_references(self):
-        """Pattern should allow single flow key references."""
-        code = """
-flow_key = "signal"
-if flow == "build":
-    do_something()
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) == 0, "Should allow single flow references"
-
-    def test_pattern_allows_get_flow_order_usage(self):
-        """Pattern should allow proper get_flow_order() usage."""
-        code = """
-from swarm.config.flow_registry import get_flow_order
-flows = get_flow_order()
-for flow in flows:
-    print(flow)
-"""
-        violations = _find_violations(code, Path("test.py"))
-        assert len(violations) == 0, "Should allow get_flow_order() usage"
-
-    def test_pattern_detects_multiline_list(self):
-        """Pattern should detect flow lists even with different spacing."""
-        code = """
-flows = [
-    "signal",
-    "plan", "build", "gate",
-    "deploy", "wisdom"
-]
-"""
-        # This won't be detected by current patterns since they're single-line.
-        # That's acceptable - the main risk is copy-paste of inline lists.
-        # Multiline lists are less common and easier to spot in review.
-        _find_violations(code, Path("test.py"))
-        # We don't require detection of multiline lists, just document behavior.
-        assert True
+class TestFlowOrderGuardrailPatterns(examples.TestFlowOrderGuardrailPatterns):
+    __doc__ = examples.TestFlowOrderGuardrailPatterns.__doc__
 
 
-class TestFlowOrderGuardrailExclusions:
-    """Test that exclusion patterns work correctly."""
-
-    def test_test_files_are_excluded(self):
-        """Test files should be excluded from scanning."""
-        assert _should_exclude(Path("tests/test_flow_registry.py"))
-        assert _should_exclude(Path("swarm/tools/test_gen_adapters.py"))
-
-    def test_pycache_is_excluded(self):
-        """__pycache__ directories should be excluded."""
-        assert _should_exclude(Path("swarm/api/__pycache__/routes.cpython-311.pyc"))
-
-    def test_archive_is_excluded(self):
-        """Archive directories should be excluded."""
-        assert _should_exclude(Path("swarm/tools/_archive/old_code.py"))
-
-    def test_production_files_are_not_excluded(self):
-        """Normal production files should not be excluded."""
-        assert not _should_exclude(Path("swarm/api/routes/runs.py"))
-        assert not _should_exclude(Path("swarm/runtime/orchestrator.py"))
-        assert not _should_exclude(Path("swarm/config/flow_registry.py"))
+class TestFlowOrderGuardrailExclusions(examples.TestFlowOrderGuardrailExclusions):
+    __doc__ = examples.TestFlowOrderGuardrailExclusions.__doc__
 
 
 class TestFlowOrderGuardrailAllowlist:
