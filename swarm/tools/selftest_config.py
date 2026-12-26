@@ -47,9 +47,28 @@ Represents one selftest step with:
 """
 
 import json
+import sys as _sys
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path as _Path
 from typing import List, Optional
+
+# A file loader can give this module an arbitrary name, even when a different
+# checkout is already imported. Resolve definitions from this file's directory.
+_tools_dir = _Path(__file__).parent
+if str(_tools_dir) in getattr(_sys.modules.get(__package__), "__path__", ()):
+    from .selftest_step_definitions import step_definitions as _step_definitions
+else:
+    from importlib import util as _import_util
+
+    _spec = _import_util.spec_from_file_location(
+        "selftest_step_definitions", _tools_dir / "selftest_step_definitions.py"
+    )
+    if _spec is None or _spec.loader is None:
+        raise ImportError(f"Cannot load selftest step definitions from {_tools_dir}")
+    _definitions = _import_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_definitions)
+    _step_definitions = _definitions.step_definitions
 
 
 class SelfTestTier(Enum):
@@ -147,264 +166,122 @@ class SelfTestStep:
         }
 
 
-# Define the 16 selftest steps in order
-SELFTEST_STEPS = [
-    SelfTestStep(
-        id="core-checks",
-        name="Core Checks",
-        description="Python tooling checks (ruff linting + compile validation)",
-        tier=SelfTestTier.KERNEL,
-        severity=SelfTestSeverity.CRITICAL,
-        category=SelfTestCategory.CORRECTNESS,
-        command=[
-            "uv run ruff check swarm/tools swarm/validator",
-            "uv run python -m compileall -x '_archive' swarm/tools swarm/validator",
-        ],
-        ac_ids=["AC-SELFTEST-KERNEL-FAST", "AC-SELFTEST-FAILURE-HINTS"],
-        allow_fail_in_degraded=False,
-    ),
-    SelfTestStep(
-        id="skills-governance",
-        name="Skills Governance",
-        description="Skills linting and formatting",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run swarm/tools/skills_lint.py",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-    ),
-    SelfTestStep(
-        id="agents-governance",
-        name="Agents Governance",
-        description="Agent definitions linting and formatting",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run swarm/tools/validate_swarm.py --check-modified",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-    ),
-    SelfTestStep(
-        id="bdd",
-        name="BDD",
-        description="BDD scenarios (cucumber features)",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.CORRECTNESS,
-        command=[
-            "uv run swarm/tools/bdd_validator.py",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-    ),
-    SelfTestStep(
-        id="ac-status",
-        name="AC Status",
-        description="Validate acceptance criteria coverage",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "echo 'Checking AC coverage status...'",
-            "true",  # Placeholder; would read from build artifacts
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-    ),
-    SelfTestStep(
-        id="policy-tests",
-        name="Policy Tests",
-        description="OPA/Conftest policy validation",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "echo 'Running policy checks...'",
-            "true",  # Placeholder; would run OPA if installed
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-    ),
-    SelfTestStep(
-        id="devex-contract",
-        name="DevEx Contract",
-        description="Developer experience contract (flows, commands, skills)",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run swarm/tools/validate_swarm.py",
-            "uv run swarm/tools/gen_flows.py --check",
-            "uv run swarm/tools/gen_adapters.py --platform claude --mode check-all",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-        dependencies=["core-checks"],
-    ),
-    SelfTestStep(
-        id="graph-invariants",
-        name="Graph Invariants",
-        description="Governance graph connectivity and invariants",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "echo 'Flow graph invariants: validated by check-flows step'",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-        dependencies=["devex-contract"],
-    ),
-    SelfTestStep(
-        id="flowstudio-smoke",
-        name="Flow Studio Smoke",
-        description="Flow Studio selftest summary check (in-process, no HTTP)",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run python -m swarm.tools.flow_studio_smoke",
-        ],
-        ac_ids=[
-            "AC-SELFTEST-INTROSPECTABLE",
-            "AC-SELFTEST-FAILURE-HINTS",
-            "AC-SELFTEST-DEGRADATION-TRACKED",
-        ],
-        allow_fail_in_degraded=True,
-        timeout=15,  # Fast in-process path; generous margin over ~5-10s typical
-    ),
-    SelfTestStep(
-        id="gemini-stepwise-tests",
-        name="Gemini Stepwise Tests",
-        description="Unit tests for GeminiStepwiseBackend orchestration",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.CORRECTNESS,
-        command=[
-            "uv run pytest tests/test_gemini_stepwise_backend.py -v --tb=short",
-        ],
-        ac_ids=["AC-SELFTEST-STEPWISE-GEMINI"],
-        allow_fail_in_degraded=True,
-        timeout=120,
-    ),
-    SelfTestStep(
-        id="claude-stepwise-tests",
-        name="Claude Stepwise Tests",
-        description="Unit tests for ClaudeStepwiseBackend orchestration",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.CORRECTNESS,
-        command=[
-            "uv run pytest tests/test_claude_stepwise_backend.py -v --tb=short",
-        ],
-        ac_ids=["AC-SELFTEST-STEPWISE-CLAUDE"],
-        allow_fail_in_degraded=True,
-        timeout=120,
-    ),
-    SelfTestStep(
-        id="runs-gc-dry-check",
-        name="Runs GC Health Check",
-        description="Validate runs garbage collection is operational",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.WARNING,
-        category=SelfTestCategory.GOVERNANCE,
-        command=["uv run swarm/tools/runs_gc.py list"],
-        ac_ids=["AC-SELFTEST-RUNS-GC-HEALTH"],
-        allow_fail_in_degraded=True,
-        dependencies=["core-checks"],
-        timeout=60,
-    ),
-    SelfTestStep(
-        id="ac-coverage",
-        name="AC Coverage",
-        description="Acceptance criteria coverage thresholds",
-        tier=SelfTestTier.OPTIONAL,
-        severity=SelfTestSeverity.INFO,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "echo 'Checking AC coverage thresholds...'",
-            "true",  # Placeholder; would check coverage % against target
-        ],
-        ac_ids=["AC-SELFTEST-INDIVIDUAL-STEPS", "AC-SELFTEST-FAILURE-HINTS"],
-        allow_fail_in_degraded=False,
-    ),
-    SelfTestStep(
-        id="provider-env-check",
-        name="Provider Env Check",
-        description="Validate provider environment variables for stepwise backends",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.INFO,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run swarm/tools/provider_env_check.py",
-        ],
-        ac_ids=["AC-SELFTEST-PROVIDER-ENV"],
-        allow_fail_in_degraded=True,
-        timeout=30,
-    ),
-    SelfTestStep(
-        id="wisdom-smoke",
-        name="Wisdom Smoke",
-        description="Validate wisdom summarizer and aggregator tools",
-        tier=SelfTestTier.GOVERNANCE,
-        severity=SelfTestSeverity.INFO,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "uv run swarm/tools/wisdom_summarizer.py stepwise-claude --dry-run --output quiet",
-            "uv run swarm/tools/wisdom_aggregate_runs.py --output /dev/null",
-        ],
-        ac_ids=["AC-SELFTEST-WISDOM-SMOKE"],
-        allow_fail_in_degraded=True,
-        timeout=60,
-    ),
-    SelfTestStep(
-        id="extras",
-        name="Extras",
-        description="Experimental and additional checks",
-        tier=SelfTestTier.OPTIONAL,
-        severity=SelfTestSeverity.INFO,
-        category=SelfTestCategory.GOVERNANCE,
-        command=[
-            "echo 'Running experimental checks...'",
-            "true",  # Placeholder for future experimental checks
-        ],
-        ac_ids=["AC-SELFTEST-DEGRADED", "AC-SELFTEST-FAILURE-HINTS"],
-        allow_fail_in_degraded=False,
-    ),
-]
+def _build_steps() -> List[SelfTestStep]:
+    definitions = _step_definitions(SelfTestTier, SelfTestSeverity, SelfTestCategory)
+
+    def step(
+        step_id: str, *, ac_ids: List[str], dependencies: Optional[List[str]] = None
+    ) -> SelfTestStep:
+        return SelfTestStep(
+            id=step_id, ac_ids=ac_ids, dependencies=dependencies, **definitions[step_id]
+        )
+
+    # The AC freshness check reads these assignments directly from this file.
+    # Keep registry order, coverage and dependency edges together.
+    return [
+        step(
+            "core-checks",
+            ac_ids=["AC-SELFTEST-KERNEL-FAST", "AC-SELFTEST-FAILURE-HINTS"],
+        ),
+        step(
+            "skills-governance",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "agents-governance",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "bdd",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "ac-status",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "policy-tests",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "devex-contract",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+            dependencies=["core-checks"],
+        ),
+        step(
+            "graph-invariants",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+            dependencies=["devex-contract"],
+        ),
+        step(
+            "flowstudio-smoke",
+            ac_ids=[
+                "AC-SELFTEST-INTROSPECTABLE",
+                "AC-SELFTEST-FAILURE-HINTS",
+                "AC-SELFTEST-DEGRADATION-TRACKED",
+            ],
+        ),
+        step(
+            "gemini-stepwise-tests",
+            ac_ids=["AC-SELFTEST-STEPWISE-GEMINI"],
+        ),
+        step(
+            "claude-stepwise-tests",
+            ac_ids=["AC-SELFTEST-STEPWISE-CLAUDE"],
+        ),
+        step(
+            "runs-gc-dry-check",
+            ac_ids=["AC-SELFTEST-RUNS-GC-HEALTH"],
+            dependencies=["core-checks"],
+        ),
+        step(
+            "ac-coverage",
+            ac_ids=["AC-SELFTEST-INDIVIDUAL-STEPS", "AC-SELFTEST-FAILURE-HINTS"],
+        ),
+        step(
+            "provider-env-check",
+            ac_ids=["AC-SELFTEST-PROVIDER-ENV"],
+        ),
+        step(
+            "wisdom-smoke",
+            ac_ids=["AC-SELFTEST-WISDOM-SMOKE"],
+        ),
+        step(
+            "extras",
+            ac_ids=["AC-SELFTEST-DEGRADED", "AC-SELFTEST-FAILURE-HINTS"],
+        ),
+    ]
+
+
+SELFTEST_STEPS = _build_steps()
 
 
 # Wave-based parallelization (steps in same wave can run in parallel)
